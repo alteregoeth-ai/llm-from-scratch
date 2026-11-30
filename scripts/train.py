@@ -1,4 +1,5 @@
-﻿import argparse
+import argparse
+from pathlib import Path
 
 import torch
 
@@ -15,6 +16,12 @@ def main() -> None:
         type=str,
         default="configs/model.yaml",
         help="Path to the YAML configuration file.",
+    )
+    parser.add_argument(
+        "--resume-from",
+        type=str,
+        default=None,
+        help="Path to a checkpoint to resume training from.",
     )
     args = parser.parse_args()
 
@@ -39,6 +46,16 @@ def main() -> None:
     print(f"Training tokens: {len(train_dataset.tokens):,}")
     print(f"Validation tokens: {len(val_dataset.tokens):,}")
 
+    if args.resume_from is not None:
+        checkpoint_path = Path(args.resume_from)
+
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(
+                f"Checkpoint not found: {checkpoint_path}"
+            )
+
+        print(f"Resuming from checkpoint: {checkpoint_path}")
+
     model = GPTLanguageModel(config)
 
     train(
@@ -47,6 +64,7 @@ def main() -> None:
         val_dataset=val_dataset,
         config=config,
         device=device,
+        resume_from=args.resume_from,
     )
 
 
