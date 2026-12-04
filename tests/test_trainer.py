@@ -1,10 +1,12 @@
-﻿import numpy as np
+import numpy as np
 import pytest
 import torch
 
+import llm.trainer as trainer_module
 from llm.dataset import TokenDataset
 from llm.model import GPTLanguageModel
 from llm.trainer import (
+    _prune_checkpoints,
     evaluate_loss,
     get_learning_rate,
     load_checkpoint,
@@ -58,6 +60,12 @@ def tiny_datasets(tmp_path):
         TokenDataset(train_path, max_seq_len=8),
         TokenDataset(val_path, max_seq_len=8),
     )
+
+
+def tmp_path_from_config(config):
+    from pathlib import Path
+
+    return Path(config["checkpoint"]["output_dir"])
 
 
 def test_learning_rate_warmup_and_decay():
@@ -122,6 +130,65 @@ def test_save_and_load_checkpoint(tiny_config, tmp_path):
         assert torch.equal(original, restored)
 
 
+def test_save_checkpoint_preserves_previous_file_if_write_fails(
+    tiny_config,
+    tmp_path,
+    monkeypatch,
+):
+    model = GPTLanguageModel(tiny_config)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+    path = tmp_path / "protected.pt"
+
+    save_checkpoint(path, model, optimizer, 1, 2.5, tiny_config)
+    original_contents = path.read_bytes()
+
+    def fail_save(*args, **kwargs):
+        raise OSError("simulated disk write failure")
+
+    monkeypatch.setattr(torch, "save", fail_save)
+
+    with pytest.raises(OSError, match="simulated disk write failure"):
+        save_checkpoint(path, model, optimizer, 2, 2.0, tiny_config)
+
+    assert path.read_bytes() == original_contents
+    assert list(tmp_path.glob(".protected.pt.*.tmp")) == []
+
+
+def test_prune_checkpoints_keeps_newest_and_preserves_named_checkpoints(tmp_path):
+    output_dir = tmp_path
+    (output_dir / "latest.pt").touch()
+    (output_dir / "best.pt").touch()
+
+    for step in (100, 200, 300):
+        (output_dir / f"step_{step:06d}.pt").touch()
+
+    _prune_checkpoints(output_dir, keep_last=2)
+
+    assert (output_dir / "latest.pt").is_file()
+    assert (output_dir / "best.pt").is_file()
+    assert not (output_dir / "step_000100.pt").exists()
+    assert (output_dir / "step_000200.pt").is_file()
+    assert (output_dir / "step_000300.pt").is_file()
+
+
+def test_prune_checkpoints_zero_removes_all_archives_but_not_latest_or_best(tmp_path):
+    (tmp_path / "latest.pt").touch()
+    (tmp_path / "best.pt").touch()
+    (tmp_path / "step_000100.pt").touch()
+    (tmp_path / "step_000200.pt").touch()
+
+    _prune_checkpoints(tmp_path, keep_last=0)
+
+    assert (tmp_path / "latest.pt").is_file()
+    assert (tmp_path / "best.pt").is_file()
+    assert list(tmp_path.glob("step_*.pt")) == []
+
+
+def test_prune_checkpoints_rejects_negative_keep_last(tmp_path):
+    with pytest.raises(ValueError, match="keep_last must be greater than or equal to zero"):
+        _prune_checkpoints(tmp_path, keep_last=-1)
+
+
 def test_train_creates_checkpoints(tiny_config, tiny_datasets):
     train_dataset, val_dataset = tiny_datasets
     model = GPTLanguageModel(tiny_config)
@@ -152,6 +219,49 @@ def test_train_creates_checkpoints(tiny_config, tiny_datasets):
     )
     assert checkpoint["step"] == 2
     assert checkpoint["train_rng_state"] is not None
+
+
+def test_best_checkpoint_is_updated_only_when_validation_improves(
+    tiny_config,
+    tiny_datasets,
+    monkeypatch,
+):
+    train_dataset, val_dataset = tiny_datasets
+    model = GPTLanguageModel(tiny_config)
+    validation_losses = iter((1.0, 2.0))
+
+    monkeypatch.setattr(
+        trainer_module,
+        "evaluate_loss",
+        lambda *args, **kwargs: next(validation_losses),
+    )
+
+    train(
+        model=model,
+        train_dataset=train_dataset,
+        val_dataset=val_dataset,
+        config=tiny_config,
+        device="cpu",
+        eval_batches=1,
+        log_every=1,
+    )
+
+    checkpoint_dir = tmp_path_from_config(tiny_config)
+    best_checkpoint = torch.load(
+        checkpoint_dir / "best.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    latest_checkpoint = torch.load(
+        checkpoint_dir / "latest.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+
+    assert best_checkpoint["step"] == 1
+    assert best_checkpoint["best_val_loss"] == pytest.approx(1.0)
+    assert latest_checkpoint["step"] == 2
+    assert latest_checkpoint["best_val_loss"] == pytest.approx(1.0)
 
 
 def test_train_resumes_from_checkpoint(tiny_config, tiny_datasets):
@@ -227,9 +337,3 @@ def test_train_rejects_checkpoint_without_train_rng_state(
             eval_batches=2,
             resume_from=checkpoint_path,
         )
-
-
-def tmp_path_from_config(config):
-    from pathlib import Path
-
-    return Path(config["checkpoint"]["output_dir"])

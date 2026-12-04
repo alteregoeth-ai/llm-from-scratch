@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -26,9 +26,7 @@ class TokenDataset:
         self.tokens = np.memmap(self.path, dtype=np.uint16, mode="r")
 
         if len(self.tokens) < max_seq_len + 1:
-            raise ValueError(
-                f"Token file must contain at least {max_seq_len + 1} tokens."
-            )
+            raise ValueError(f"Token file must contain at least {max_seq_len + 1} tokens.")
 
         self.max_seq_len = max_seq_len
 
@@ -53,12 +51,7 @@ class TokenDataset:
         starts = rng.integers(0, len(self), size=batch_size)
 
         batch = np.stack(
-            [
-                self.tokens[start : start + self.max_seq_len + 1].astype(
-                    np.int64
-                )
-                for start in starts
-            ]
+            [self.tokens[start : start + self.max_seq_len + 1].astype(np.int64) for start in starts]
         )
 
         x = torch.from_numpy(batch[:, :-1].copy()).to(device)

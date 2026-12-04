@@ -1,4 +1,4 @@
-﻿from collections.abc import Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -33,14 +33,10 @@ def split_documents(
     validation_indices = set(indices[:validation_size].tolist())
 
     train_documents = [
-        document
-        for index, document in enumerate(documents)
-        if index not in validation_indices
+        document for index, document in enumerate(documents) if index not in validation_indices
     ]
     validation_documents = [
-        document
-        for index, document in enumerate(documents)
-        if index in validation_indices
+        document for index, document in enumerate(documents) if index in validation_indices
     ]
 
     return train_documents, validation_documents

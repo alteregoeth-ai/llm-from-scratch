@@ -1,8 +1,10 @@
-
 from __future__ import annotations
 
 import math
+import os
 import random
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,77 @@ def evaluate_loss(
     return sum(losses) / len(losses)
 
 
+def _checkpoint_state(
+    model: GPTLanguageModel,
+    optimizer: torch.optim.Optimizer,
+    step: int,
+    best_val_loss: float,
+    config: dict[str, Any],
+    train_rng_state: dict[str, Any] | None,
+    scaler: torch.amp.GradScaler | None,
+) -> dict[str, Any]:
+    """Build the complete checkpoint payload once."""
+    return {
+        "step": step,
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
+        "best_val_loss": best_val_loss,
+        "config": config,
+        "torch_rng_state": torch.get_rng_state(),
+        "numpy_rng_state": np.random.get_state(),
+        "python_rng_state": random.getstate(),
+        "cuda_rng_states": (torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None),
+        "train_rng_state": train_rng_state,
+    }
+
+
+def _atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
+    """Write a checkpoint to a temporary file, then atomically replace the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    os.close(file_descriptor)
+    temporary_path = Path(temporary_name)
+
+    try:
+        torch.save(payload, temporary_path)
+        os.replace(temporary_path, path)
+    except Exception as exc:
+        temporary_path.unlink(missing_ok=True)
+        if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
+            raise RuntimeError(
+                f"Not enough disk space to save checkpoint '{path}'. "
+                "Free disk space and retry. The previous checkpoint was preserved."
+            ) from exc
+        raise
+
+
+def _atomic_copy(source: Path, destination: Path) -> None:
+    """Atomically copy an existing checkpoint without serializing it again."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        dir=destination.parent,
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+    )
+    temporary_path = Path(temporary_name)
+
+    try:
+        with os.fdopen(file_descriptor, "wb") as temporary_file:
+            with source.open("rb") as source_file:
+                shutil.copyfileobj(source_file, temporary_file)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(temporary_path, destination)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
 def save_checkpoint(
     path: str | Path,
     model: GPTLanguageModel,
@@ -101,33 +174,18 @@ def save_checkpoint(
     train_rng_state: dict[str, Any] | None = None,
     scaler: torch.amp.GradScaler | None = None,
 ) -> Path:
-    """Save model, optimizer, scaler, and training progress."""
+    """Atomically save model, optimizer, scaler, and training progress."""
     checkpoint_path = Path(path)
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-
-    torch.save(
-        {
-            "step": step,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "scaler_state_dict": (
-                scaler.state_dict() if scaler is not None else None
-            ),
-            "best_val_loss": best_val_loss,
-            "config": config,
-            "torch_rng_state": torch.get_rng_state(),
-            "numpy_rng_state": np.random.get_state(),
-            "python_rng_state": random.getstate(),
-            "cuda_rng_states": (
-                torch.cuda.get_rng_state_all()
-                if torch.cuda.is_available()
-                else None
-            ),
-            "train_rng_state": train_rng_state,
-        },
-        checkpoint_path,
+    payload = _checkpoint_state(
+        model=model,
+        optimizer=optimizer,
+        step=step,
+        best_val_loss=best_val_loss,
+        config=config,
+        train_rng_state=train_rng_state,
+        scaler=scaler,
     )
-
+    _atomic_torch_save(payload, checkpoint_path)
     return checkpoint_path
 
 
@@ -162,9 +220,7 @@ def load_checkpoint(
     cuda_states = checkpoint.get("cuda_rng_states")
 
     if cuda_states is not None and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(
-            [state.cpu() for state in cuda_states]
-        )
+        torch.cuda.set_rng_state_all([state.cpu() for state in cuda_states])
 
     return {
         "step": checkpoint["step"],
@@ -175,10 +231,14 @@ def load_checkpoint(
 
 
 def _prune_checkpoints(output_dir: Path, keep_last: int) -> None:
-    """Keep only the newest numbered checkpoints."""
-    checkpoints = sorted(output_dir.glob("step_*.pt"))
+    """Keep only the newest numbered checkpoints; never touch latest.pt or best.pt."""
+    if keep_last < 0:
+        raise ValueError("keep_last must be greater than or equal to zero.")
 
-    for old_checkpoint in checkpoints[:-keep_last]:
+    checkpoints = sorted(output_dir.glob("step_*.pt"))
+    checkpoints_to_remove = checkpoints if keep_last == 0 else checkpoints[:-keep_last]
+
+    for old_checkpoint in checkpoints_to_remove:
         old_checkpoint.unlink()
 
 
@@ -213,9 +273,7 @@ def train(
         raise ValueError("log_every must be greater than zero.")
 
     if max_steps < 1 or batch_size < 1 or accumulation_steps < 1:
-        raise ValueError(
-            "Training steps, batch size, and accumulation must be positive."
-        )
+        raise ValueError("Training steps, batch size, and accumulation must be positive.")
 
     device = torch.device(device)
     model.to(device)
@@ -230,10 +288,7 @@ def train(
     )
 
     print(f"Device: {device}")
-    print(
-        f"Mixed precision (FP16): "
-        f"{'enabled' if use_amp else 'disabled'}"
-    )
+    print(f"Mixed precision (FP16): {'enabled' if use_amp else 'disabled'}")
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -246,6 +301,11 @@ def train(
 
     keep_last = checkpoint_config["keep_last"]
     save_every = checkpoint_config["save_every"]
+
+    if keep_last < 0:
+        raise ValueError("checkpoint.keep_last must be greater than or equal to zero.")
+    if save_every < 1:
+        raise ValueError("checkpoint.save_every must be greater than zero.")
 
     history: list[dict[str, float | int]] = []
     best_val_loss = float("inf")
@@ -277,8 +337,7 @@ def train(
 
         if step >= max_steps:
             raise ValueError(
-                f"Checkpoint step ({step}) must be lower than "
-                f"configured max_steps ({max_steps})."
+                f"Checkpoint step ({step}) must be lower than configured max_steps ({max_steps})."
             )
 
         print(f"Resuming training from step {step}/{max_steps}")
@@ -317,28 +376,16 @@ def train(
                 raise RuntimeError("Model did not return a loss.")
 
             scaled_loss = loss / accumulation_steps
-
             scaler.scale(scaled_loss).backward()
-
-            accumulated_loss += (
-                float(loss.detach().item()) / accumulation_steps
-            )
+            accumulated_loss += float(loss.detach().item()) / accumulation_steps
 
         scaler.unscale_(optimizer)
-
-        nn.utils.clip_grad_norm_(
-            model.parameters(),
-            max_grad_norm,
-        )
-
+        nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
         scaler.step(optimizer)
         scaler.update()
 
         step += 1
-
-        should_evaluate = (
-            step % save_every == 0 or step == max_steps
-        )
+        should_evaluate = step % save_every == 0 or step == max_steps
 
         if should_evaluate:
             val_loss = evaluate_loss(
@@ -357,7 +404,6 @@ def train(
                 "val_loss": val_loss,
                 "learning_rate": current_lr,
             }
-
             history.append(record)
 
             print(
@@ -368,33 +414,14 @@ def train(
                 f"scale {scaler.get_scale():.0f}"
             )
 
+            improved = val_loss < best_val_loss
+            best_val_loss = min(best_val_loss, val_loss)
+
+            # Serialize the full training state once. The other checkpoint files
+            # are atomic copies of latest.pt, not additional torch.save operations.
+            latest_path = output_dir / "latest.pt"
             save_checkpoint(
-                output_dir / "latest.pt",
-                model,
-                optimizer,
-                step,
-                min(best_val_loss, val_loss),
-                config,
-                train_rng.bit_generator.state,
-                scaler=scaler,
-            )
-
-            if val_loss < best_val_loss:
-                best_val_loss = val_loss
-
-                save_checkpoint(
-                    output_dir / "best.pt",
-                    model,
-                    optimizer,
-                    step,
-                    best_val_loss,
-                    config,
-                    train_rng.bit_generator.state,
-                    scaler=scaler,
-                )
-
-            save_checkpoint(
-                output_dir / f"step_{step:06d}.pt",
+                latest_path,
                 model,
                 optimizer,
                 step,
@@ -404,6 +431,11 @@ def train(
                 scaler=scaler,
             )
 
+            if improved:
+                _atomic_copy(latest_path, output_dir / "best.pt")
+
+            archive_path = output_dir / f"step_{step:06d}.pt"
+            _atomic_copy(latest_path, archive_path)
             _prune_checkpoints(output_dir, keep_last)
 
         elif step % log_every == 0:

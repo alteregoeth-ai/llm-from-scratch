@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +17,7 @@ def validate_config(config: dict[str, Any]) -> None:
 
     missing_sections = required_sections - config.keys()
     if missing_sections:
-        raise ValueError(
-            f"Missing configuration sections: {sorted(missing_sections)}"
-        )
+        raise ValueError(f"Missing configuration sections: {sorted(missing_sections)}")
 
     model = config["model"]
     tokenizer = config["tokenizer"]
@@ -54,9 +51,7 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ValueError("Only the 'bpe' tokenizer type is currently supported.")
 
     if tokenizer.get("vocab_size") != model["vocab_size"]:
-        raise ValueError(
-            "tokenizer.vocab_size must match model.vocab_size."
-        )
+        raise ValueError("tokenizer.vocab_size must match model.vocab_size.")
 
     if not tokenizer.get("path"):
         raise ValueError("tokenizer.path must not be empty.")
@@ -85,9 +80,7 @@ def validate_config(config: dict[str, Any]) -> None:
             )
 
     if training["warmup_steps"] > training["max_steps"]:
-        raise ValueError(
-            "training.warmup_steps cannot exceed training.max_steps."
-        )
+        raise ValueError("training.warmup_steps cannot exceed training.max_steps.")
 
     for key in ("learning_rate", "weight_decay", "max_grad_norm"):
         value = training.get(key)
@@ -101,9 +94,7 @@ def validate_config(config: dict[str, Any]) -> None:
                 f"{'zero or greater' if key == 'weight_decay' else 'greater than zero'}."
             )
 
-    if not isinstance(training.get("seed"), int) or isinstance(
-        training.get("seed"), bool
-    ):
+    if not isinstance(training.get("seed"), int) or isinstance(training.get("seed"), bool):
         raise ValueError("training.seed must be an integer.")
 
     # Data validation
@@ -112,8 +103,7 @@ def validate_config(config: dict[str, Any]) -> None:
 
     if model["vocab_size"] > 65536:
         raise ValueError(
-            "uint16 supports token IDs up to 65535; "
-            "model.vocab_size cannot exceed 65536."
+            "uint16 supports token IDs up to 65535; model.vocab_size cannot exceed 65536."
         )
 
     for key in ("train_path", "val_path"):
@@ -137,9 +127,7 @@ def load_config(path: str | Path = "configs/model.yaml") -> dict[str, Any]:
     config_path = Path(path).resolve()
 
     if not config_path.is_file():
-        raise FileNotFoundError(
-            f"Configuration file not found: {config_path}"
-        )
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
 
     with config_path.open("r", encoding="utf-8") as file:
         config = yaml.safe_load(file)

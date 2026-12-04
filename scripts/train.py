@@ -6,7 +6,7 @@ import torch
 from llm.config import load_config
 from llm.dataset import TokenDataset
 from llm.model import GPTLanguageModel
-from llm.trainer import train
+from llm.trainer import set_seed, train
 
 
 def main() -> None:
@@ -50,12 +50,12 @@ def main() -> None:
         checkpoint_path = Path(args.resume_from)
 
         if not checkpoint_path.is_file():
-            raise FileNotFoundError(
-                f"Checkpoint not found: {checkpoint_path}"
-            )
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
         print(f"Resuming from checkpoint: {checkpoint_path}")
 
+    # Seed before model construction so the initial weights are reproducible.
+    set_seed(config["training"]["seed"])
     model = GPTLanguageModel(config)
 
     train(

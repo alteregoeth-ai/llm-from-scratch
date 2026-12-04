@@ -1,4 +1,4 @@
-﻿import math
+import math
 from typing import Any
 
 import torch
@@ -35,17 +35,11 @@ class CausalSelfAttention(nn.Module):
         qkv = self.qkv(x)
         q, k, v = qkv.split(d_model, dim=-1)
 
-        q = q.view(
-            batch_size, seq_len, self.n_heads, self.head_dim
-        ).transpose(1, 2)
+        q = q.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
 
-        k = k.view(
-            batch_size, seq_len, self.n_heads, self.head_dim
-        ).transpose(1, 2)
+        k = k.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
 
-        v = v.view(
-            batch_size, seq_len, self.n_heads, self.head_dim
-        ).transpose(1, 2)
+        v = v.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
 
         attended = F.scaled_dot_product_attention(
             q,
@@ -182,10 +176,7 @@ class GPTLanguageModel(nn.Module):
             raise ValueError("input_ids must contain at least one token.")
 
         if seq_len > self.max_seq_len:
-            raise ValueError(
-                f"Sequence length {seq_len} exceeds "
-                f"max_seq_len={self.max_seq_len}."
-            )
+            raise ValueError(f"Sequence length {seq_len} exceeds max_seq_len={self.max_seq_len}.")
 
         positions = torch.arange(seq_len, device=input_ids.device)
 
@@ -202,9 +193,7 @@ class GPTLanguageModel(nn.Module):
         loss = None
         if targets is not None:
             if targets.shape != input_ids.shape:
-                raise ValueError(
-                    "targets must have the same shape as input_ids."
-                )
+                raise ValueError("targets must have the same shape as input_ids.")
 
             loss = F.cross_entropy(
                 logits.reshape(-1, self.vocab_size),
