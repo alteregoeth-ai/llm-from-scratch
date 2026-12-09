@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ def validate_config(config: dict[str, Any]) -> None:
     if not isinstance(dropout, (int, float)) or isinstance(dropout, bool):
         raise ValueError("model.dropout must be a number.")
 
-    if not 0 <= dropout < 1:
+    if not math.isfinite(dropout) or not 0 <= dropout < 1:
         raise ValueError("model.dropout must be in the range [0, 1).")
 
     if not isinstance(model.get("bias"), bool):
@@ -88,6 +89,9 @@ def validate_config(config: dict[str, Any]) -> None:
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             raise ValueError(f"training.{key} must be a number.")
 
+        if not math.isfinite(value):
+            raise ValueError(f"training.{key} must be finite.")
+
         if value < 0 or (key != "weight_decay" and value == 0):
             raise ValueError(
                 f"training.{key} must be "
@@ -96,6 +100,17 @@ def validate_config(config: dict[str, Any]) -> None:
 
     if not isinstance(training.get("seed"), int) or isinstance(training.get("seed"), bool):
         raise ValueError("training.seed must be an integer.")
+
+    max_seconds = training.get("max_seconds")
+
+    if max_seconds is not None:
+        if (
+            isinstance(max_seconds, bool)
+            or not isinstance(max_seconds, (int, float))
+            or not math.isfinite(max_seconds)
+            or max_seconds <= 0
+        ):
+            raise ValueError("training.max_seconds must be a positive finite number.")
 
     # Data validation
     if data.get("dtype") != "uint16":
@@ -114,11 +129,15 @@ def validate_config(config: dict[str, Any]) -> None:
     if not checkpoint.get("output_dir"):
         raise ValueError("checkpoint.output_dir must not be empty.")
 
-    for key in ("save_every", "keep_last"):
-        value = checkpoint.get(key)
+    save_every = checkpoint.get("save_every")
 
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError(f"checkpoint.{key} must be a positive integer.")
+    if not isinstance(save_every, int) or isinstance(save_every, bool) or save_every <= 0:
+        raise ValueError("checkpoint.save_every must be a positive integer.")
+
+    keep_last = checkpoint.get("keep_last")
+
+    if not isinstance(keep_last, int) or isinstance(keep_last, bool) or keep_last < 0:
+        raise ValueError("checkpoint.keep_last must be an integer greater than or equal to zero.")
 
 
 def load_config(path: str | Path = "configs/model.yaml") -> dict[str, Any]:
@@ -147,6 +166,7 @@ def load_config(path: str | Path = "configs/model.yaml") -> dict[str, Any]:
     }.items():
         for key in keys:
             configured_path = Path(config[section][key])
+
             if not configured_path.is_absolute():
                 config[section][key] = str(project_root / configured_path)
 

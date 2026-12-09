@@ -18,6 +18,7 @@ tokenizer:
 
 # Training configuration
 training:
+  max_seconds: 32400
   batch_size: 4
   gradient_accumulation_steps: 8
   max_steps: 10000

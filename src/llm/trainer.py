@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import random
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -121,47 +123,83 @@ def _checkpoint_state(
 def _atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
     """Write a checkpoint to a temporary file, then atomically replace the target."""
     path.parent.mkdir(parents=True, exist_ok=True)
+
     file_descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent,
         prefix=f".{path.name}.",
         suffix=".tmp",
     )
     os.close(file_descriptor)
+
     temporary_path = Path(temporary_name)
 
     try:
         torch.save(payload, temporary_path)
         os.replace(temporary_path, path)
+
     except Exception as exc:
         temporary_path.unlink(missing_ok=True)
+
         if isinstance(exc, OSError) and getattr(exc, "errno", None) == 28:
             raise RuntimeError(
                 f"Not enough disk space to save checkpoint '{path}'. "
                 "Free disk space and retry. The previous checkpoint was preserved."
             ) from exc
+
         raise
 
 
-def _atomic_copy(source: Path, destination: Path) -> None:
-    """Atomically copy an existing checkpoint without serializing it again."""
+def _atomic_link(source: Path, destination: Path) -> None:
+    """Atomically create a hard link, falling back to an atomic file copy."""
     destination.parent.mkdir(parents=True, exist_ok=True)
+
     file_descriptor, temporary_name = tempfile.mkstemp(
         dir=destination.parent,
         prefix=f".{destination.name}.",
         suffix=".tmp",
     )
+    os.close(file_descriptor)
+
     temporary_path = Path(temporary_name)
 
     try:
-        with os.fdopen(file_descriptor, "wb") as temporary_file:
-            with source.open("rb") as source_file:
-                shutil.copyfileobj(source_file, temporary_file)
-            temporary_file.flush()
-            os.fsync(temporary_file.fileno())
+        temporary_path.unlink()
+
+        try:
+            os.link(source, temporary_path)
+        except OSError:
+            shutil.copy2(source, temporary_path)
+
         os.replace(temporary_path, destination)
+
     except Exception:
         temporary_path.unlink(missing_ok=True)
         raise
+
+
+def _cleanup_stale_temporary_files(output_dir: Path) -> None:
+    """Remove temporary checkpoint files left by interrupted saves."""
+    patterns = (
+        ".latest.pt.*.tmp",
+        ".best.pt.*.tmp",
+        ".step_*.pt.*.tmp",
+    )
+
+    for pattern in patterns:
+        for temporary_path in output_dir.glob(pattern):
+            temporary_path.unlink(missing_ok=True)
+
+
+def _append_metrics(
+    output_dir: Path,
+    record: dict[str, float | int],
+) -> None:
+    """Append one training metrics record to the persistent JSONL history."""
+    metrics_path = output_dir / "metrics.jsonl"
+
+    with metrics_path.open("a", encoding="utf-8") as metrics_file:
+        metrics_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        metrics_file.flush()
 
 
 def save_checkpoint(
@@ -176,6 +214,7 @@ def save_checkpoint(
 ) -> Path:
     """Atomically save model, optimizer, scaler, and training progress."""
     checkpoint_path = Path(path)
+
     payload = _checkpoint_state(
         model=model,
         optimizer=optimizer,
@@ -185,7 +224,9 @@ def save_checkpoint(
         train_rng_state=train_rng_state,
         scaler=scaler,
     )
+
     _atomic_torch_save(payload, checkpoint_path)
+
     return checkpoint_path
 
 
@@ -265,6 +306,16 @@ def train(
     warmup_steps = training_config["warmup_steps"]
     max_grad_norm = training_config["max_grad_norm"]
     seed = training_config["seed"]
+    max_seconds = training_config.get("max_seconds")
+
+    if max_seconds is not None:
+        if (
+            isinstance(max_seconds, bool)
+            or not isinstance(max_seconds, (int, float))
+            or not math.isfinite(max_seconds)
+            or max_seconds <= 0
+        ):
+            raise ValueError("training.max_seconds must be a positive finite number.")
 
     if eval_batches < 1:
         raise ValueError("eval_batches must be greater than zero.")
@@ -299,11 +350,14 @@ def train(
     output_dir = Path(checkpoint_config["output_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    _cleanup_stale_temporary_files(output_dir)
+
     keep_last = checkpoint_config["keep_last"]
     save_every = checkpoint_config["save_every"]
 
     if keep_last < 0:
         raise ValueError("checkpoint.keep_last must be greater than or equal to zero.")
+
     if save_every < 1:
         raise ValueError("checkpoint.save_every must be greater than zero.")
 
@@ -342,11 +396,16 @@ def train(
 
         print(f"Resuming training from step {step}/{max_steps}")
 
+    # The time limit starts immediately before the training loop.
+    # Data loading, model construction, optimizer creation, and resume loading
+    # are not included.
+    start_time = time.monotonic()
+
     while step < max_steps:
         model.train()
         optimizer.zero_grad(set_to_none=True)
 
-        accumulated_loss = 0.0
+        accumulated_loss = torch.zeros((), device=device)
 
         current_lr = get_learning_rate(
             step,
@@ -377,7 +436,8 @@ def train(
 
             scaled_loss = loss / accumulation_steps
             scaler.scale(scaled_loss).backward()
-            accumulated_loss += float(loss.detach().item()) / accumulation_steps
+
+            accumulated_loss += loss.detach() / accumulation_steps
 
         scaler.unscale_(optimizer)
         nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
@@ -385,7 +445,12 @@ def train(
         scaler.update()
 
         step += 1
-        should_evaluate = step % save_every == 0 or step == max_steps
+
+        train_loss = float(accumulated_loss.item())
+
+        time_up = max_seconds is not None and time.monotonic() - start_time >= max_seconds
+
+        should_evaluate = step % save_every == 0 or step == max_steps or time_up
 
         if should_evaluate:
             val_loss = evaluate_loss(
@@ -400,15 +465,16 @@ def train(
 
             record: dict[str, float | int] = {
                 "step": step,
-                "train_loss": accumulated_loss,
+                "train_loss": train_loss,
                 "val_loss": val_loss,
                 "learning_rate": current_lr,
             }
+
             history.append(record)
 
             print(
                 f"step {step}/{max_steps} | "
-                f"train_loss {accumulated_loss:.4f} | "
+                f"train_loss {train_loss:.4f} | "
                 f"val_loss {val_loss:.4f} | "
                 f"lr {current_lr:.6g} | "
                 f"scale {scaler.get_scale():.0f}"
@@ -417,9 +483,8 @@ def train(
             improved = val_loss < best_val_loss
             best_val_loss = min(best_val_loss, val_loss)
 
-            # Serialize the full training state once. The other checkpoint files
-            # are atomic copies of latest.pt, not additional torch.save operations.
             latest_path = output_dir / "latest.pt"
+
             save_checkpoint(
                 latest_path,
                 model,
@@ -432,16 +497,31 @@ def train(
             )
 
             if improved:
-                _atomic_copy(latest_path, output_dir / "best.pt")
+                _atomic_link(latest_path, output_dir / "best.pt")
 
-            archive_path = output_dir / f"step_{step:06d}.pt"
-            _atomic_copy(latest_path, archive_path)
+            if keep_last > 0:
+                archive_path = output_dir / f"step_{step:06d}.pt"
+                _atomic_link(latest_path, archive_path)
+
+            # Prune only after the new latest checkpoint and its links are safe.
             _prune_checkpoints(output_dir, keep_last)
+
+            # Append metrics only after checkpoint saving has succeeded.
+            _append_metrics(output_dir, record)
+
+            # Check the time again in case evaluation or saving took long.
+            time_up = max_seconds is not None and time.monotonic() - start_time >= max_seconds
+
+            if time_up and step < max_steps:
+                print(
+                    f"Time limit reached ({max_seconds} seconds). Training stopped at step {step}."
+                )
+                break
 
         elif step % log_every == 0:
             print(
                 f"step {step}/{max_steps} | "
-                f"train_loss {accumulated_loss:.4f} | "
+                f"train_loss {train_loss:.4f} | "
                 f"lr {current_lr:.6g} | "
                 f"scale {scaler.get_scale():.0f}"
             )
