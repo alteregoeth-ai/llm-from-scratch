@@ -124,10 +124,21 @@ def test_load_data_config_rejects_missing_source_path(tmp_path: Path) -> None:
         load_data_config(config_path)
 
 
-def test_load_data_config_rejects_invalid_file_format(tmp_path: Path) -> None:
+def test_load_data_config_accepts_parquet_format(tmp_path: Path) -> None:
     config_path = tmp_path / "configs" / "data.yaml"
     config = make_config()
     config["data"]["source"]["format"] = "parquet"
+    write_config(config_path, config)
+
+    loaded = load_data_config(config_path)
+
+    assert loaded["data"]["source"]["format"] == "parquet"
+
+
+def test_load_data_config_rejects_invalid_file_format(tmp_path: Path) -> None:
+    config_path = tmp_path / "configs" / "data.yaml"
+    config = make_config()
+    config["data"]["source"]["format"] = "xml"
     write_config(config_path, config)
 
     with pytest.raises(ValueError, match="data.source.format"):

@@ -54,8 +54,8 @@ def load_data_config(path: str | Path) -> dict[str, Any]:
     if source_type == "local":
         file_format = source.get("format", "txt")
 
-        if file_format not in ("txt", "json", "jsonl", "csv"):
-            raise ValueError("data.source.format must be one of: txt, json, jsonl, csv.")
+        if file_format not in ("txt", "json", "jsonl", "csv", "parquet"):
+            raise ValueError("data.source.format must be one of: txt, json, jsonl, csv, parquet.")
 
         _validate_string(
             source.get("file_pattern", "**/*"),

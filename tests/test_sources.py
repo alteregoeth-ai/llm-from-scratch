@@ -405,3 +405,83 @@ def test_huggingface_source_rejects_invalid_streaming():
                 }
             )
         )
+
+
+def test_local_parquet(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "documents.parquet"
+
+    table = pa.table(
+        {
+            "text": ["First document.", "Second document."],
+            "label": [1, 2],
+        }
+    )
+    pq.write_table(table, path)
+
+    records = list(iter_local_records(path, file_format="parquet"))
+
+    assert records == [
+        {"text": "First document.", "label": 1},
+        {"text": "Second document.", "label": 2},
+    ]
+
+
+def test_local_parquet_recursive_file_search(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+
+    pq.write_table(
+        pa.table({"text": ["First."]}),
+        tmp_path / "first.parquet",
+    )
+    pq.write_table(
+        pa.table({"text": ["Second."]}),
+        nested / "second.parquet",
+    )
+
+    records = list(
+        iter_local_records(
+            path=tmp_path,
+            file_format="parquet",
+            file_pattern="**/*.parquet",
+        )
+    )
+
+    assert records == [{"text": "First."}, {"text": "Second."}]
+
+
+def test_iter_text_documents_local_parquet(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "documents.parquet"
+
+    pq.write_table(
+        pa.table(
+            {
+                "question": ["2 + 2?", "3 + 3?"],
+                "answer": ["4", "6"],
+            }
+        ),
+        path,
+    )
+
+    documents = list(
+        iter_text_documents(
+            {
+                "type": "local",
+                "path": str(path),
+                "format": "parquet",
+                "fields": ["question", "answer"],
+                "separator": "\n",
+            }
+        )
+    )
+
+    assert documents == ["2 + 2?\n4", "3 + 3?\n6"]

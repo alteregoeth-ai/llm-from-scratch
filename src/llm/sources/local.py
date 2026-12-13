@@ -101,6 +101,22 @@ def _iter_csv_file(path: Path, encoding: str) -> Iterator[dict[str, Any]]:
         yield from reader
 
 
+def _iter_parquet_file(path: Path) -> Iterator[dict[str, Any]]:
+    """Stream Parquet records in batches."""
+
+    try:
+        import pyarrow.parquet as pq
+    except ImportError as error:
+        raise ImportError(
+            "Parquet support requires the 'pyarrow' package. Install it with: pip install pyarrow"
+        ) from error
+
+    parquet_file = pq.ParquetFile(path)
+
+    for batch in parquet_file.iter_batches(batch_size=10_000):
+        yield from batch.to_pylist()
+
+
 def iter_local_records(
     path: str | Path,
     file_format: str = "txt",
@@ -115,8 +131,12 @@ def iter_local_records(
     if not encoding:
         raise ValueError("encoding must not be empty.")
 
-    if file_format not in {"txt", "json", "jsonl", "csv"}:
-        raise ValueError("Unsupported local file format. Supported formats: txt, json, jsonl, csv.")
+    supported_formats = {"txt", "json", "jsonl", "csv", "parquet"}
+
+    if file_format not in supported_formats:
+        raise ValueError(
+            "Unsupported local file format. Supported formats: txt, json, jsonl, csv, parquet."
+        )
 
     if not file_pattern:
         raise ValueError("file_pattern must not be empty.")
@@ -139,3 +159,6 @@ def iter_local_records(
 
         elif file_format == "csv":
             yield from _iter_csv_file(file_path, encoding)
+
+        elif file_format == "parquet":
+            yield from _iter_parquet_file(file_path)

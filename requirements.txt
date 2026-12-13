@@ -1,3 +1,4 @@
+
 # Core training framework
 torch>=2.5.0
 
@@ -16,6 +17,7 @@ ruff>=0.9.0
 
 # Dataset loading
 datasets>=3.0.0
+pyarrow>=17.0.0
 ijson>=3.2.3
 
 # Install the project package
