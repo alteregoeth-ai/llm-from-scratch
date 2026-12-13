@@ -1,0 +1,26 @@
+
+data:
+  source:
+    type: local
+    path: datasets/raw
+    format: txt
+    file_pattern: "*.txt"
+    document_format: file
+    encoding: utf-8
+
+  split_database: artifacts/split.sqlite3
+  validation_ratio: 0.02
+  seed: 42
+
+  # null = process all documents
+  # Set a number for a smaller test run
+  max_documents: null
+
+tokenizer:
+  type: bpe
+  output_path: artifacts/tokenizer.json
+  vocab_size: 16000
+  eos_token: "<|endoftext|>"
+
+output:
+  directory: artifacts

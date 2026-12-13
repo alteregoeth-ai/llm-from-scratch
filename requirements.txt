@@ -13,3 +13,7 @@ numpy>=2.1.0
 # Testing and code quality
 pytest>=8.3.0
 ruff>=0.9.0
+
+# Dataset loading
+datasets>=3.0.0
+ijson>=3.2.3
